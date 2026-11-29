@@ -1,0 +1,66 @@
+name: Cloud opportunity scout - acceptance
+on:
+  push:
+    branches: [cloud-opportunity-scout-v1]
+    paths: ['.github/workflows/cloud-opportunity-scout.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cloud-opportunity-scout-acceptance
+  cancel-in-progress: false
+jobs:
+  scout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Search public sources and produce evidence
+        env:
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, urllib.request, urllib.parse, datetime, os, re, time
+          from concurrent.futures import ThreadPoolExecutor
+          now=datetime.datetime.now(datetime.timezone.utc)
+          cutoff=int(now.timestamp())-72*3600
+          queries=["looking for a designer","looking for a freelancer","paid task","looking to buy","need a video editor","looking for someone to build","paid research"]
+          def fetch(url,github=False):
+              headers={"User-Agent":"ALFAROUQ-OpportunityScout/1.0","Accept":"application/json"}
+              if github: headers["Authorization"]="Bearer "+os.environ["GH_TOKEN"]
+              with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=12) as res:
+                  return json.load(res)
+          def hn(q):
+              u="https://hn.algolia.com/api/v1/search_by_date?"+urllib.parse.urlencode({"query":q,"tags":"story","numericFilters":"created_at_i>"+str(cutoff),"hitsPerPage":8})
+              try:
+                  d=fetch(u)
+                  return "HN:"+q,[{"source":"Hacker News","title":str(h.get("title") or "")[:240],"url":"https://news.ycombinator.com/item?id="+str(h["objectID"]),"created":h.get("created_at"),"text":re.sub("<[^>]+>"," ",h.get("story_text") or "")[:1600]} for h in d.get("hits",[])],None
+              except Exception as e: return "HN:"+q,[],type(e).__name__
+          def gh():
+              u="https://api.github.com/search/issues?"+urllib.parse.urlencode({"q":"is:issue is:open bounty in:title created:>="+(now-datetime.timedelta(days=3)).date().isoformat(),"sort":"created","order":"desc","per_page":15})
+              try:
+                  d=fetch(u,True)
+                  return "GitHub bounties",[{"source":"GitHub","title":h["title"][:240],"url":h["html_url"],"created":h["created_at"],"text":(h.get("body") or "")[:1600]} for h in d.get("items",[])],None
+              except Exception as e:return "GitHub bounties",[],type(e).__name__
+          def classify(x):
+              t=x["title"]+" "+x["text"]
+              if re.search(r"\b(unpaid|volunteer|on[- ]site|in.person only)\b",t,re.I):return None
+              if not re.search(r"\b(buy|buyer|paid|paying|budget|bounty|hire|hiring|looking for|need)\b",t,re.I):return None
+              amounts=re.findall(r"(?:USD\s*|US\$|\$)\s*[0-9]+(?:[,.][0-9]+)*",t,re.I)
+              return {"source":x["source"],"title":x["title"],"url":x["url"],"created":x["created"],"amount_mentions":amounts[:4],"status":"UNVERIFIED_LEAD","score":(4 if amounts else 0)+(2 if re.search(r"\b(paid|budget|bounty)\b",t,re.I) else 0),"required_check":"Confirm buyer intent, open status, funding, eligibility, scope, and payout before offering."}
+          assert classify({"title":"Unpaid volunteer","text":"budget $20"}) is None
+          assert classify({"title":"Looking for editor","text":"budget $20","source":"test","url":"https://example.org","created":now.isoformat()})["score"]==6
+          with ThreadPoolExecutor(max_workers=4) as p:
+              results=list(p.map(hn,queries))
+          results.append(gh())
+          leads={}
+          for source,rows,error in results:
+              for x in rows:
+                  y=classify(x)
+                  if y: leads[y["url"]]=y
+          report={"run_id":os.environ["RUN_ID"],"checked_at":now.isoformat(),"execution":"github-hosted-linux","local_dependency":False,"cash_collected_usd":0,"sources":[{"query":s,"retrieved":len(rows),"error":e} for s,rows,e in results],"candidates":sorted(leads.values(),key=lambda x:(x["score"],x["created"] or ""),reverse=True)[:10],"note":"Public-source smoke test. No automatic contacts, payments or platform submissions. Leads are not verified buyers. No Gemini integration tested."}
+          print(json.dumps(report,ensure_ascii=False,indent=2))
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write("## Cloud scout acceptance\n\n"+json.dumps(report,ensure_ascii=False,indent=2).replace("\n","  \n"))
+          if all(e for _,_,e in results):raise SystemExit("All source requests failed")
+          PY
