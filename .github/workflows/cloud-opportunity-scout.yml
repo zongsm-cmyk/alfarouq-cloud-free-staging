@@ -46,9 +46,16 @@ jobs:
               t=x["title"]+" "+x["text"]
               if re.search(r"\b(unpaid|volunteer|on[- ]site|in.person only)\b",t,re.I):return None
               if not re.search(r"\b(buy|buyer|paid|paying|budget|bounty|hire|hiring|looking for|need)\b",t,re.I):return None
+              if re.search(r"^(Show HN:|.*Bounty Alert:)",x["title"],re.I):return None
+              if re.search(r"\b(please consider this under|reproducible.report bounty|bounty has been claimed|bounty already claimed)\b",t,re.I):return None
               amounts=re.findall(r"(?:USD\s*|US\$|\$)\s*[0-9]+(?:[,.][0-9]+)*",t,re.I)
-              return {"source":x["source"],"title":x["title"],"url":x["url"],"created":x["created"],"amount_mentions":amounts[:4],"status":"UNVERIFIED_LEAD","score":(4 if amounts else 0)+(2 if re.search(r"\b(paid|budget|bounty)\b",t,re.I) else 0),"required_check":"Confirm buyer intent, open status, funding, eligibility, scope, and payout before offering."}
+              explicit=bool(re.search(r"\b(I need|we need|I am looking for|we are looking for|looking to hire|looking to buy|budget|will pay|paying|reward for|bounty for)\b",t,re.I))
+              if not amounts or not explicit:return None
+              return {"source":x["source"],"title":x["title"],"url":x["url"],"created":x["created"],"amount_mentions":amounts[:4],"status":"UNVERIFIED_LEAD","score":6,"required_check":"Confirm buyer intent, open status, funding, eligibility, scope, and payout before offering."}
           assert classify({"title":"Unpaid volunteer","text":"budget $20"}) is None
+          assert classify({"title":"Show HN: New tool","text":"budget $20"}) is None
+          assert classify({"title":"Bounty Alert: 18 opportunities","text":"budget $150"}) is None
+          assert classify({"title":"[bounty] bug report","text":"Please consider this under the recurring $10 reproducible-report bounty"}) is None
           assert classify({"title":"Looking for editor","text":"budget $20","source":"test","url":"https://example.org","created":now.isoformat()})["score"]==6
           with ThreadPoolExecutor(max_workers=4) as p:
               results=list(p.map(hn,queries))
